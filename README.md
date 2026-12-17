@@ -1,74 +1,137 @@
 # Scorethecode
 
-A small HTTP service that runs **untrusted Python code against test cases inside a locked-down Docker container** and returns a
-deterministic score. Think of it as a tiny LeetCode-style judge exposed as an API, so a pipeline or an AI evaluation can get a trustworthy
-pass/fail result for any submitted function.
+**A sandboxed code-grading service.** You send it a piece of Python code and a list of test cases; it runs the code inside a locked-down Docker
+container and tells you which tests passed. The result is a score between 0 and 1.
 
-`reward = tests passed / total tests`, computed on the host and saved to SQLite.
+If you have used LeetCode or HackerRank, you already know the idea: submit a function, get "3 of 5 tests passed". Scorethecode is that judge, built as a small
+web API so that **programs** (data pipelines, AI evaluations) can use it, plus a plain web page so that **people** can try it.
 
-> **Status:** a learning / portfolio project. The isolation is Docker-based and meant for demos and trusted use, **not** for hostile code on the
-> public internet (see [Limitations](#limitations)).
+> **Status:** a learning / portfolio project. The isolation is Docker-based and meant for demos and trusted use, **not** for hostile code on the public
+> internet. Read [Security model and limitations](#security-model-and-limitations) before exposing it to anyone.
 
-## Contents
-[Features](#features) · [Quick start](#quick-start) · [API](#api) · [How it works](#how-it-works) · [Sandbox flags](#sandbox-flags-and-what-each-one-stops) ·
-[Demo output](#demo-output-real-run) · [Tests](#tests) · [Design choices](#design-choices) · [Limitations](#limitations) · [Project layout](#project-layout)
+## Table of contents
+1. [What it does and why it exists](#what-it-does-and-why-it-exists)
+2. [Key concepts](#key-concepts)
+3. [Prerequisites](#prerequisites)
+4. [Installation](#installation)
+5. [Using it](#using-it) (web page, curl, Python, writing test cases, reading results)
+6. [API reference](#api-reference)
+7. [Configuration and limits](#configuration-and-limits)
+8. [Demo and tests](#demo-and-tests)
+9. [How it works inside](#how-it-works-inside)
+10. [Sandbox flags and what each one stops](#sandbox-flags-and-what-each-one-stops)
+11. [Security model and limitations](#security-model-and-limitations)
+12. [Troubleshooting](#troubleshooting)
+13. [FAQ](#faq)
+14. [Project layout](#project-layout)
 
-## Features
-- `POST /run` grades a function against JSON test cases and returns per-test results.
-- Every run is stored in SQLite; fetch it later with `GET /results/{id}` or list recent runs with `GET /history`.
-- Distinguishes **wrong answer**, **syntax error**, **runtime exception**, **timeout**, **memory kill** and **output flood**.
-- Input is validated before any container starts (code size, test count, function name, timeout cap).
-- A plain HTML page at `/` to try it from a browser.
-- Tests prove the security claims by attacking them: memory bomb, fork bomb, network call, output flood, infinite loop, filesystem write.
+---
 
-## Quick start
+## What it does and why it exists
 
-Requirements: Python 3.11+, Docker (running).
+Imagine you must check 1,000 programming answers automatically. You cannot just `exec()` them on your own machine, because an answer might:
+loop forever, eat all your memory, spawn thousands of processes, read your files, or call out to the internet. And you need a **fair, repeatable score**
+so the same code always gets the same result.
+
+Scorethecode solves both problems:
+
+| Problem | How it is handled |
+|---|---|
+| Untrusted code could damage the machine | every submission runs in a fresh Docker container with no network, limited memory/CPU/processes, a read-only filesystem and no special privileges |
+| Code might never finish | a hard timeout kills the whole container |
+| Code might print endlessly | output is cut off at 64 KB |
+| Scores must be trustworthy | the pass/fail comparison and the reward are decided on the host, from the test cases you supplied; the code cannot see the expected answers |
+| You want a history | every run is stored in SQLite and can be fetched again |
+
+**Typical uses:** grading answers written by AI models, validating the solutions in a dataset, building a coding-practice site, computing the "reward"
+number for a reinforcement-learning-style environment.
+
+**What it is not:** it does not provide problems, user accounts, rankings, other languages, or programs that read standard input. See [Limitations](#security-model-and-limitations).
+
+## Key concepts
+
+| Term | Meaning |
+|---|---|
+| **Submission** | the code, the function name to call, and the test cases, sent in one `POST /run` request |
+| **Test case** | `{"input": [arguments...], "expected": value}`: call the function with these arguments, the answer must equal `expected` |
+| **Reward** | `tests passed / total tests`, a number from 0.0 to 1.0. Tests that never ran count as failed |
+| **Sandbox** | the Docker container the code runs in, with strict limits |
+| **Status** | how the run as a whole ended: `completed`, `syntax_error`, `runtime_error`, `timeout`, `output_limit` |
+| **Execution id** | a unique id of every run, used to fetch the stored result later |
+
+## Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| **Python** | developed and tested with Python 3.14. The code uses only common features and should work on 3.11+, but only 3.14 has been tested |
+| **Docker** | must be installed **and running**. Tested with Docker 29.8 on Linux (Ubuntu). macOS/Windows with Docker Desktop should work but were not tested |
+| **git** | to clone the repository |
+| **A browser** | optional, for the web page |
+
+Check what you have:
+```bash
+python3 --version
+docker --version
+docker info          # must print server information, not an error
+```
+Install Docker from <https://docs.docker.com/get-docker/>. On Linux you must be allowed to talk to the Docker daemon: either add your user to the `docker` group
+(`sudo usermod -aG docker $USER`, then log out and in) or prefix commands with `sudo`.
+
+## Installation
 
 ```bash
-git clone https://github.com/haaaarssssh/Scorethecode.git scorethecode && cd scorethecode
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+# 1. get the code
+git clone https://github.com/haaaarssssh/Scorethecode.git
+cd Scorethecode
+
+# 2. create an isolated Python environment and install dependencies
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# 3. build the sandbox image (the container that runs submitted code), takes about a minute the first time
 docker build -f sandbox/Dockerfile -t scorethecode-sandbox .
+
+# 4. start the service
 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
-Open <http://localhost:8000> for the web page, or <http://localhost:8000/docs> for the auto-generated API docs.
-Run the scripted demo from another terminal: `.venv/bin/python demo.py`.
+On the dev machine Docker only worked with the `default` context, so commands there were prefixed with `export DOCKER_CONTEXT=default`. You only need this if
+`docker info` fails but `docker context ls` shows another working context.
 
-If `docker info` fails, check `docker context ls`. On the development machine only the `default` context worked
-(`export DOCKER_CONTEXT=default`).
+**Verify it works.** In another terminal:
+```bash
+curl http://localhost:8000/health
+# {"api":"ok","docker":"ok"}
+```
+`"docker":"ok"` means the service can reach Docker. If it says `unavailable`, see [Troubleshooting](#troubleshooting).
 
-## API
+Stop the service with `Ctrl+C`.
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/run` | Run code against test cases, return the graded result |
-| `GET` | `/results/{id}` | Fetch a stored result (404 if unknown) |
-| `GET` | `/history?limit=50` | Most recent runs, newest first (limit is capped at 200) |
-| `GET` | `/health` | API status and whether Docker is reachable |
-| `GET` | `/` | HTML page |
+## Using it
 
-### `POST /run`
+### 1. The web page
+Open <http://localhost:8000>.
 
-Request body:
+1. **Python code**: your solution, for example `def add(a, b): return a + b`.
+2. **Function name**: the function the judge should call (`add`).
+3. **Test cases (JSON)**: a list such as `[{"input": [1, 2], "expected": 3}, {"input": [2, 2], "expected": 5}]`.
+4. **Timeout seconds**: 1 to 10.
+5. Click **Run**. A summary line (`status | passed x/y | reward | time`) and a table of PASS/FAIL rows appear.
 
-| Field | Type | Notes |
-|---|---|---|
-| `language` | `"python"` | only Python is supported |
-| `code` | string | up to 20,000 characters |
-| `function_name` | string | letters, digits, underscore; used only as a dictionary lookup, never `eval`ed |
-| `test_cases` | list | 1 to 50 items: `{"input": [args...], "expected": value}` |
-| `timeout_seconds` | number | default 5, maximum 10 |
+The default example is deliberately half-wrong (the second test expects 5), so you can see one PASS and one FAIL. If the test cases box is not valid JSON, the page tells you so
+without calling the server. The same server also serves interactive API docs at <http://localhost:8000/docs>.
 
-Example (real output from a run where one test passes and one fails):
-
+### 2. curl
 ```bash
 curl -s localhost:8000/run -H 'content-type: application/json' -d '{
-  "language": "python", "function_name": "add",
+  "language": "python",
+  "function_name": "add",
   "code": "def add(a, b):\n    return a + b",
   "test_cases": [{"input": [1, 2], "expected": 3}, {"input": [2, 2], "expected": 5}],
-  "timeout_seconds": 5 }'
+  "timeout_seconds": 5
+}'
 ```
+Real response (one test passes, one fails):
 
 ```json
 {
@@ -98,46 +161,106 @@ curl -s localhost:8000/run -H 'content-type: application/json' -d '{
 }
 ```
 
-`status` is one of `completed`, `syntax_error`, `runtime_error`, `timeout`, `output_limit`. Invalid input is rejected with HTTP 422 before any
-container runs. Tests that never ran (syntax error, kill) count as failed, so `reward` is always defined.
+### 3. From Python
+```python
+import httpx
 
-## How it works
-
+body = {
+    "language": "python",
+    "function_name": "shout",
+    "code": "def shout(s):\n    return s.upper() + '!'",
+    "test_cases": [{"input": ["hi"], "expected": "HI!"}, {"input": [""], "expected": "!"}],
+    "timeout_seconds": 5,
+}
+result = httpx.post("http://localhost:8000/run", json=body, timeout=30).json()
+print(result["status"], result["tests_passed"], "of", result["tests_passed"] + result["tests_failed"], "reward", result["reward"])
+# completed 2 of 2 reward 1.0
 ```
-POST /run -> Pydantic validation -> docker run (flags below), job sent on stdin
-          -> runner.py inside the container runs each test -> prints one RESULT line
-          -> host parses it, computes reward, saves to SQLite -> JSON response
-```
 
-1. **Validate.** `models.py` rejects bad input (HTTP 422) before any container starts.
-2. **Start the sandbox.** `sandbox.py` runs `docker run` with the flags below and writes the job (code, tests, nonce) to the container's **stdin**.
-   No file in the container holds the expected answers.
-3. **Run the tests.** `runner.py` (inside the container) compiles the code, calls the function once per test with a per-test alarm, and prints a
-   single line `RESULT:<random nonce>:<json>`. The random nonce means user code cannot fake the result by `print`ing a similar line.
-4. **Two layers of timeout.** The in-container alarm stops one slow test so the others still run. A host-side `threading.Timer` kills the whole container
-   with `docker kill` if the budget (+3 s startup grace) is exceeded. The host layer is the real guarantee, because user code can ignore the alarm.
-5. **Cap the output.** The host reads at most 64 KB + 1 byte, so a program that floods stdout cannot fill host memory.
-6. **Score and store.** `main.py` counts passed tests, computes the reward on the host (never trusting the sandbox for it), and writes the run to SQLite.
+### 4. Writing test cases
+- `input` is the **list of positional arguments**. `shout("hi")` is `"input": ["hi"]`. A function taking one list argument needs a list inside the list: `"input": [["a", "b", "a"]]`.
+- `expected` is any JSON value: number, string, list, object, `true`/`false`, `null`.
+- Answers are compared **after a JSON round trip**, so a tuple `(1, 2)` equals `[1, 2]`, and dictionary answers compare by content. Floats are compared exactly (no tolerance).
+- Anything the code `print`s is discarded. Only the function's return value counts.
+- All tests of one submission run in the same container, one after another, and **share one time budget** (`timeout_seconds`).
 
-## Sandbox flags and what each one stops
+Real examples:
 
-| Flag | Threat |
+| Submission | Result |
 |---|---|
-| `--network none` | exfiltration, calling out |
-| `--memory 128m --memory-swap 128m` | memory bombs (OOM-killed, exit 137, no swap thrash) |
-| `--cpus 0.5` | CPU hogging |
-| `--pids-limit 64` | fork bombs |
-| `--read-only` + small `--tmpfs /tmp` | writing to the image filesystem |
-| `--cap-drop ALL`, non-root user (uid 10001) | privilege use inside the container |
-| `--rm`, hard timeout + `docker kill` by name | leftover containers, runaway code |
-| stdout byte cap (64 KB) | output floods |
+| `shout` returning `s.upper() + '!'`, 2 tests | `completed`, 2/2, reward 1.0 |
+| `count_words(words)` returning a dict, test `[["a","b","a"]]` expecting `{"a": 2, "b": 1}` | `completed`, 1/1, reward 1.0 |
+| `inv(x)` returning `10 / x`, tests `[2]→5.0` and `[0]→0` | `completed`, 1/2, reward 0.5. Test 1 fails with `ZeroDivisionError: division by zero`; the other test is unaffected |
+| function name `nope` that the code does not define | `runtime_error`, 0/1, error `function 'nope' not defined` |
 
-I verified several by removing the flag and watching the matching attack succeed (see `tests/test_hardening.py`).
-`--security-opt no-new-privileges` was tried and dropped: on the development host (Ubuntu + AppArmor) it made `python` fail to start.
+### 5. Reading the result
+| Field | Meaning |
+|---|---|
+| `execution_id` | unique id; use it with `GET /results/{id}` |
+| `status` | how the whole run ended (table below) |
+| `error` | a run-level message (syntax error text, "killed (exit 137)", "hard timeout", ...) or `null` |
+| `tests_passed`, `tests_failed` | counts; tests that did not run count as failed |
+| `reward` | `tests_passed / total`, always between 0 and 1 |
+| `execution_time_ms` | wall time including container start-up (about 0.6 s) |
+| `results[]` | per test: `test_id`, `passed`, `actual`, `expected`, `error` |
 
-## Demo output (real run)
+| `status` | What happened |
+|---|---|
+| `completed` | the code loaded and the tests ran (some may still have failed; check `results`) |
+| `syntax_error` | the code does not compile; `error` has the message and line, e.g. `expected ':' (line 1)` |
+| `runtime_error` | the code could not run: the function is missing, the import failed, or the container died (for example out of memory, exit 137) |
+| `timeout` | the time budget ran out and the container was killed |
+| `output_limit` | the code printed more than 64 KB |
 
-`demo.py` sends seven scenarios to a running server:
+## API reference
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/run` | run code against test cases and return the graded result |
+| `GET` | `/results/{id}` | fetch a stored result; 404 `unknown execution_id` if the id does not exist |
+| `GET` | `/history?limit=50` | most recent runs (id, time, status, reward), newest first; `limit` is clamped to 1 to 200 |
+| `GET` | `/health` | `{"api": "ok", "docker": "ok" or "unavailable"}` |
+| `GET` | `/` | the HTML page |
+| `GET` | `/docs` | interactive API documentation generated by FastAPI |
+
+`POST /run` request fields:
+
+| Field | Type | Rules |
+|---|---|---|
+| `language` | string | must be `"python"` |
+| `code` | string | at most 20,000 characters |
+| `function_name` | string | letters, digits and underscore only, at most 64 characters, not starting with a digit. It is only used to look the function up, never `eval`ed |
+| `test_cases` | list | 1 to 50 items, total size at most 100,000 bytes |
+| `timeout_seconds` | number | greater than 0 and at most 10; default 5 |
+
+Invalid input is rejected with **HTTP 422** and an explanation **before any container starts**. Real examples:
+```
+function_name "a b"   -> 422 ... "String should match pattern '^[A-Za-z_][A-Za-z0-9_]{0,63}$'"
+timeout_seconds 99    -> 422 ... "Input should be less than or equal to 10"
+```
+
+## Configuration and limits
+
+| Setting | Where | Default |
+|---|---|---|
+| Port | `uvicorn ... --port` | 8000 (the examples assume it) |
+| Database file | env `SCORETHECODE_DB` | `scorethecode.db` in the current folder (git-ignored) |
+| Docker image | `IMAGE` in `app/sandbox.py` | `scorethecode-sandbox` |
+| Memory / CPU / processes | `DOCKER_FLAGS` in `app/sandbox.py` | 128 MB, 0.5 CPU, 64 processes |
+| Output cap | `MAX_OUTPUT_BYTES` in `app/sandbox.py` | 64 KB |
+| Start-up grace added to the timeout | `EXTRA_WAIT_SECONDS` | 3 s (not charged to the user's budget) |
+| Concurrent containers | semaphore in `app/main.py` | 4 |
+| Input size limits | top of `app/models.py` | see the table above |
+
+Example: `SCORETHECODE_DB=/tmp/runs.db .venv/bin/uvicorn app.main:app --port 8001`.
+
+## Demo and tests
+
+**Demo.** With the service running, in another terminal:
+```bash
+.venv/bin/python demo.py          # optional argument: a different base URL
+```
+It sends seven scenarios and prints a table. Real output:
 
 ```
 scenario           status          pass  reward     ms  first error
@@ -150,46 +273,103 @@ memory bomb        runtime_error    0/2    0.00    946  killed (exit 137): likel
 network call       completed        0/2    0.00    759  OSError: [Errno 101] Network is unreachable
 ```
 
-The infinite loop took about 2.6 s because the 2-second budget was exhausted and the container was killed. The memory bomb ended with exit code 137 (OOM kill).
+The infinite loop took about 2.6 s because its 2-second budget ran out and the container was killed. The memory bomb ended with exit code 137, the OOM-kill signal.
+The network call failed with "Network is unreachable" because the container has no network.
 
-## Tests
-
+**Tests.**
 ```bash
 .venv/bin/python -m pytest -q tests      # needs Docker running and the image built; about 20 s
 ```
+27 tests pass: 5 sandbox (correct, wrong answer, syntax error, one failing test does not stop the others, a forged result line is ignored), 8 hardening (infinite loop,
+code that disables the alarm, memory bomb, network, fork bomb, output flood, read-only filesystem, non-root user) and 14 API (reward, partial credit, storage, 404, history order, input rejection, health).
+The hardening tests prove the security claims by actually attacking them.
 
-27 tests pass: 5 sandbox (correct, wrong answer, syntax error, per-test exception isolation, forged-result attempt), 8 hardening
-(infinite loop, alarm-disabling code, memory bomb, network, fork bomb, output flood, read-only filesystem, non-root) and 14 API.
+## How it works inside
 
-## Design choices
-- **One container per submission**, one time budget shared by all its tests. Startup grace is not charged to the user.
-- **Reward is computed on the host.** The sandbox only reports per-test booleans.
-- **No startup hook:** the SQLite table is created (`IF NOT EXISTS`) whenever a connection opens; each call uses its own short-lived connection.
-- **At most 4 concurrent containers** (a semaphore) to protect a shared Docker daemon.
-- **Plain code on purpose:** simple loops and functions, and comments that explain *why*, so the whole thing can be read and explained.
+```
+POST /run -> Pydantic validation -> docker run (flags below), job sent on stdin
+          -> runner.py inside the container runs each test -> prints one RESULT line
+          -> host parses it, computes reward, saves to SQLite -> JSON response
+```
 
-## Limitations
-- **Docker isolation is for demos, not hostile code.** Containers share the host kernel; a kernel or runtime escape is out of scope. Real untrusted
-  workloads want gVisor or Firecracker.
-- User code can disable the in-process timer (e.g. ignore `SIGALRM`); only the host kill stops it.
-- User code in the same process could try to discover the result nonce and forge results. The nonce stops plain `print` forgery only.
-- No authentication or rate limiting; keep it on localhost. `/run` blocks until grading is done (no queue). SQLite keeps all submitted code forever.
-- Only function-call tests (JSON inputs and outputs): no stdin/stdout programs, no other languages, no third-party packages in the sandbox.
-- The HTML page was exercised in Chrome with the default input only; error paths were not tested in a browser.
+1. **Validate.** `app/models.py` rejects bad input (HTTP 422) before anything runs.
+2. **Wait for a slot.** `app/main.py` allows at most 4 containers at once, to protect a shared Docker daemon.
+3. **Start the sandbox.** `app/sandbox.py` runs `docker run` with the safety flags and writes the job (code, function name, tests, a random nonce, the timeout) to the container's **stdin**.
+   The container has no file containing the expected answers.
+4. **Run the tests.** `app/runner.py` (the only file inside the image) compiles the code, defines the function, then for each test sets an alarm, calls the function and records
+   the result. Finally it prints a single line: `RESULT:<random nonce>:<json>`. The nonce is random for every run, so code that `print`s a fake `RESULT:` line cannot be mistaken for the real one.
+5. **Two layers of timeout.** Inside the container the alarm stops one slow test so the others still run. On the host a timer kills the whole container with `docker kill` once the budget plus 3 s grace is used up.
+   The host layer is the real guarantee, because submitted code can switch the alarm off (there is a test for that).
+6. **Cap the output.** The host reads at most 64 KB + 1 byte, so a program that floods its output cannot fill the host's memory. If the cap is exceeded, the docker client is stopped first and then the container is killed.
+7. **Score and store.** `app/main.py` counts passed tests, computes `reward = passed / total` on the host (the sandbox is never trusted for it), and `app/db.py` saves request and response in SQLite.
+
+## Sandbox flags and what each one stops
+
+| Flag | Threat |
+|---|---|
+| `--network none` | exfiltration, calling out |
+| `--memory 128m --memory-swap 128m` | memory bombs (OOM-killed, exit 137, no swap thrashing) |
+| `--cpus 0.5` | CPU hogging |
+| `--pids-limit 64` | fork bombs |
+| `--read-only` + small `--tmpfs /tmp` | writing to the image filesystem |
+| `--cap-drop ALL`, non-root user (uid 10001) | privilege use inside the container |
+| `--rm`, hard timeout + `docker kill` by name | leftover containers, runaway code |
+| stdout byte cap (64 KB) | output floods |
+
+I verified several of these by removing the flag and watching the matching attack succeed (see `tests/test_hardening.py`).
+`--security-opt no-new-privileges` was tried and dropped: on the development host (Ubuntu + AppArmor) it made `python` fail to start.
+
+## Security model and limitations
+
+- **Docker isolation is for demos and trusted use, not hostile code.** Containers share the host kernel, so a kernel or runtime escape is out of scope. Truly untrusted workloads call for gVisor or Firecracker.
+- Submitted code can disable the in-container timer (for example by ignoring `SIGALRM`); only the host-side kill stops it. A test covers this.
+- Submitted code runs in the same process as the result printer, so it could in principle discover the nonce and forge a result. The nonce only stops plain `print` forgery.
+- **No authentication and no rate limiting.** Keep the service on localhost. `/run` blocks until grading finishes (no job queue). SQLite keeps every submitted program forever.
+- Only function-call tests with JSON inputs and outputs. No stdin/stdout programs, no other languages, no third-party packages in the sandbox.
+- The web page was exercised in Chrome with the default input only; its error paths were not tested in a browser.
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `/health` shows `"docker":"unavailable"` | Docker is not running, or your user cannot reach it. Run `docker info`. On Linux add yourself to the `docker` group, or try `export DOCKER_CONTEXT=default` |
+| `permission denied ... /var/run/docker.sock` | your user is not in the `docker` group (see Prerequisites) |
+| `error: ... no result (exit 125): Unable to find image 'scorethecode-sandbox:latest' locally` | the sandbox image is not built: run the `docker build` command from Installation |
+| `Address already in use` | another program uses port 8000; start with `--port 8001` and use that port in the URL |
+| HTTP 422 on `/run` | the input broke a rule (see the API reference); the response says which field |
+| A run takes about 0.6 s even for trivial code | normal: starting a container costs that. The time is included in `execution_time_ms` |
+| Old results are missing after a restart | the database file is relative to the folder you started the server in; set `SCORETHECODE_DB` to a fixed path |
+| Containers named `cj-...` linger after a crash | remove them with `docker rm -f $(docker ps -aq --filter name=cj-)` |
+
+## FAQ
+
+**Is it safe to run strangers' code with this?** Not on the open internet. It is safe enough for code you generate or review yourself (for example AI answers on your own machine). See the limitations above.
+
+**Why is the reward computed on the host?** So the code under test can never influence its own score. The sandbox only reports per-test answers.
+
+**Why one container per submission and not per test?** Start-up costs about 0.6 s, so one container per test would multiply that. The cost: tests in one submission share a process, so state can leak between tests.
+
+**Can I add other languages?** Not currently. You would need another sandbox image and runner, and a `language` branch in the API.
+
+**Can it run tests that read stdin or print output?** No. Only "call this function with these arguments and compare the return value".
+
+**Where does the data live?** In `scorethecode.db` (SQLite). Each row holds the full request and response as JSON.
+
+**How do I reset the history?** Stop the server and delete the database file.
 
 ## Project layout
 
 ```
-app/main.py          FastAPI routes: /run, /results/{id}, /history, /health, /
-app/models.py        request/response schemas and input size limits
-app/sandbox.py       builds docker run, Timer-based kill, output cap
-app/runner.py        runs inside the container: compile, call function per test, emit result
-app/db.py            SQLite persistence of every run
-app/static/index.html  plain HTML page
-sandbox/Dockerfile   python:3.11-slim, non-root user
-demo.py              scripted demo of seven scenarios
-tests/               sandbox, hardening and API tests
-EXPLAIN.md           interview questions and answers about the design
+app/main.py            FastAPI routes: /run, /results/{id}, /history, /health, /
+app/models.py          request/response schemas and input size limits
+app/sandbox.py         builds docker run, timer-based kill, output cap
+app/runner.py          runs inside the container: compile, call function per test, emit result
+app/db.py              SQLite persistence of every run
+app/static/index.html  the plain HTML page
+sandbox/Dockerfile     python:3.11-slim, non-root user, runs runner.py
+demo.py                scripted demo of seven scenarios
+tests/                 sandbox, hardening and API tests
+EXPLAIN.md             interview-style questions and answers about the design
 ```
 
-Used by the companion repo **Streamline** to validate dataset solutions and grade model answers.
+This service is used by the companion project **Streamline** (a data-quality pipeline) to validate dataset solutions and grade model answers.
