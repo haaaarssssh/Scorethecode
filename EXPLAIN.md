@@ -7,13 +7,13 @@ Running untrusted code needs OS-level isolation. `--network none` blocks outboun
 `reward = passed / total`, computed on the host from per-test booleans. Tests that never ran (syntax error, kill) count as failed, so it is never undefined. The runner decides pass/fail by comparing JSON-normalized actual to expected, so it is deterministic. The sandbox could in principle lie (see Q4), but the host never takes a reward from it.
 
 **3. How do you handle timeouts?**
-Two layers. Inside the container, `setitimer` raises a `BaseException` subclass per test, so one infinite loop doesn't zero the rest. On the host, a wall-clock deadline (budget + 3 s grace) kills the container by name with `docker kill`. The second layer is the real guarantee because user code can ignore SIGALRM (I have a test for exactly that).
+Two layers. Inside the container, `setitimer` raises a `BaseException` subclass per test, so one infinite loop doesn't zero the rest. On the host, a `threading.Timer` (budget + 3 s grace) kills the container by name with `docker kill`, which ends the output stream and unblocks the host's `read()`. The second layer is the real guarantee because user code can ignore SIGALRM (I have a test for exactly that).
 
 **4. How is cheating prevented, and where does it still work?**
 Expected values go over stdin, so no file in the container contains them. The result line carries a random per-run nonce so `print("RESULT:...")` can't forge it. Limits: code in the same process could locate the nonce or the real stdout and forge a result. A stronger design runs the user code in a child process and keeps the grader in a separate process.
 
 **5. What went wrong while building it?**
-(a) `no-new-privileges` made python fail to exec on this AppArmor host; I bisected flags one at a time (my first all-at-once bisect blamed the wrong flag) and dropped it. (b) An output-flood test hung the whole suite: `docker kill` stalled behind an undrained stdout stream. Fix: drain while killing, timeout on every kill step, `docker rm -f` fallback.
+(a) `no-new-privileges` made python fail to exec on this AppArmor host; I bisected flags one at a time (my first all-at-once bisect blamed the wrong flag) and dropped it. (b) An output-flood test hung the whole suite: `docker kill` stalled behind an undrained stdout stream. Fix: stop the `docker run` CLI first, then kill the container by name (with a `docker rm -f` fallback and a timeout on every kill). In the simplified rewrite the host reads at most 64 KB + 1 byte, so a flood is detected and cut off immediately.
 
 **6. Why one container per submission rather than per test?**
 Startup is ~300 ms; per-test containers would multiply it. Cost: tests in a submission share a process, so state can leak between tests. Acceptable for grading one function; a stricter judge would isolate per test.

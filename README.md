@@ -2,7 +2,8 @@
 
 A small HTTP API that runs untrusted Python against test cases inside a locked-down Docker
 container and returns a deterministic score (`reward = tests passed / total`).
-Built as the grading backend for later RL-style agent evaluation work.
+Built as the grading backend for the OriginFlow-lite pipeline (code validation and benchmark grading).
+The code is written in a deliberately plain style (simple loops and functions, Hinglish comments) so it is easy to read and explain.
 
 ## How it works
 
@@ -16,7 +17,7 @@ POST /run -> Pydantic validation -> docker run (flags below), job sent on stdin
 |---|---|
 | `app/main.py` | FastAPI routes: `/run`, `/results/{id}`, `/history`, `/health`, `/` (HTML page) |
 | `app/models.py` | Request/response schemas and input size limits |
-| `app/sandbox.py` | Builds `docker run`, enforces hard timeout, output cap, kill |
+| `app/sandbox.py` | Builds `docker run`, a Timer kills the container on timeout, caps output |
 | `app/runner.py` | Runs inside the container: compile, call function per test, emit JSON |
 | `app/db.py` | SQLite persistence of every run |
 | `sandbox/Dockerfile` | python:3.11-slim, non-root user |
@@ -55,22 +56,24 @@ attack succeeds (see `tests/test_hardening.py`).
 
 ```
 scenario           status          pass  reward     ms  first error
-correct solution   completed      2/2      1.00    349  
-wrong answer       completed      1/2      0.50    334  
-syntax error       syntax_error   0/2      0.00    306  expected ':' (line 1)
-exception          completed      0/2      0.00    317  ValueError: boom
-infinite loop      timeout        0/2      0.00   2345  timeout
-memory bomb        runtime_error  0/2      0.00    470  killed (exit 137): likely out of memory
-network call       completed      0/2      0.00    365  OSError: [Errno 101] Network is unreachable
+correct solution   completed        2/2    1.00    644  
+wrong answer       completed        1/2    0.50    627  
+syntax error       syntax_error     0/2    0.00    639  expected ':' (line 1)
+exception          completed        0/2    0.00    589  ValueError: boom
+infinite loop      timeout          0/2    0.00   2649  timeout
+memory bomb        runtime_error    0/2    0.00    946  killed (exit 137): likely out of memory
+network call       completed        0/2    0.00    759  OSError: [Errno 101] Network is unreachable
 ```
 
-Test suite: 27 passed (5 sandbox, 8 hardening, 14 API).
+Test suite: 27 passed (5 sandbox, 8 hardening, 14 API), about 16-20 s.
 
 ## Design choices
 - One container per submission, one time budget shared by all its tests; startup grace is not charged to the user.
 - Reward is computed on the host. Tests that never ran count as failed.
 - Per-test timeout runs in-process (`setitimer`) so one looping test doesn't zero the others; the host hard kill is the real backstop.
-- Max 4 concurrent containers (semaphore) to protect a shared Docker daemon.
+- Max 4 concurrent containers (a semaphore) to protect a shared Docker daemon.
+- Timeout is a `threading.Timer` that runs `docker kill`; killing ends the output, so the blocking `read()` returns. Output is read with a size cap so a flood cannot fill host memory.
+- No startup hook: the SQLite table is created (`IF NOT EXISTS`) whenever a connection opens.
 
 ## Limitations (honest)
 - **Docker isolation is for demo, not hostile code.** Containers share the host kernel; a kernel or runtime escape is out of scope. Real untrusted workloads want gVisor/Firecracker.
@@ -79,4 +82,4 @@ Test suite: 27 passed (5 sandbox, 8 hardening, 14 API).
 - `--security-opt no-new-privileges` was tried and dropped: on the dev host (Ubuntu 24, AppArmor) it made exec of python fail.
 - No authentication or rate limiting; keep it on localhost. `/run` blocks until done (no queue). SQLite keeps all submitted code forever.
 - Only function-call tests (JSON inputs/outputs); no stdin/stdout programs, no other languages, no third-party packages in the sandbox.
-- The HTML page was only checked at the HTTP level (served, 200), not exercised in a browser.
+- The HTML page was exercised in Chrome once with the default input (PASS/FAIL rows shown); error paths and other browsers were not tested.

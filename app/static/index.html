@@ -14,36 +14,107 @@
 <label>Python code</label>
 <textarea id="code" rows="8">def add(a, b):
     return a + b</textarea>
-<label>Function name</label><input id="fn" value="add">
+<label>Function name</label><input id="function_name" value="add">
 <label>Test cases (JSON)</label>
 <textarea id="tests" rows="4">[{"input": [1, 2], "expected": 3}, {"input": [2, 2], "expected": 5}]</textarea>
 <label>Timeout seconds</label><input id="timeout" type="number" value="5" min="1" max="10">
-<button id="go">Run</button>
-<div id="out"></div>
+<button id="run_button">Run</button>
+<div id="output"></div>
+
 <script>
-// Build the DOM with textContent only: results contain user-controlled strings (errors, outputs).
-const $ = id => document.getElementById(id);
-function cell(tr, text, cls) { const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; }
-$("go").onclick = async () => {
-  const out = $("out"); out.textContent = "Running...";
-  let body;
+// Page ke elements ko naam se pakadne ka chhota helper.
+function element(id) {
+  return document.getElementById(id);
+}
+
+// Table mein ek cell jodta hai. textContent use karte hain (innerHTML nahi), kyunki result mein
+// user ka likha text aa sakta hai (error message, output). innerHTML se woh page mein HTML
+// ban kar chal sakta tha, textContent use karne se woh sirf text dikhta hai. Yeh security ke liye zaroori hai.
+function add_cell(row, text, css_class) {
+  var cell = row.insertCell();
+  cell.textContent = text;
+  if (css_class) {
+    cell.className = css_class;
+  }
+}
+
+function show_results(data) {
+  var output = element("output");
+  output.textContent = "";
+
+  // Upar ki summary line: status, kitne pass hue, reward, time.
+  var total = data.tests_passed + data.tests_failed;
+  var summary = document.createElement("p");
+  summary.textContent = "status: " + data.status + " | passed " + data.tests_passed + "/" + total +
+                        " | reward " + data.reward + " | " + data.execution_time_ms + " ms";
+  if (data.error) {
+    summary.textContent += " | " + data.error;
+  }
+  output.append(summary);
+
+  // Neeche har test ki ek row.
+  var table = document.createElement("table");
+  var header = table.createTHead().insertRow();
+  var column_names = ["test", "result", "actual", "expected", "error"];
+  for (var i = 0; i < column_names.length; i++) {
+    var th = document.createElement("th");
+    th.textContent = column_names[i];
+    header.append(th);
+  }
+
+  for (var j = 0; j < data.results.length; j++) {
+    var result = data.results[j];
+    var row = table.insertRow();
+    add_cell(row, result.test_id);
+    if (result.passed) {
+      add_cell(row, "PASS", "pass");
+    } else {
+      add_cell(row, "FAIL", "fail");
+    }
+    add_cell(row, JSON.stringify(result.actual));
+    add_cell(row, JSON.stringify(result.expected));
+    add_cell(row, result.error || "");
+  }
+  output.append(table);
+}
+
+// "Run" button dabane par yeh chalta hai.
+async function run_code() {
+  var output = element("output");
+  output.textContent = "Running...";
+
+  // Test cases box mein JSON likha hota hai. Galat JSON ho to yahin bata do.
+  var test_cases;
   try {
-    body = { language: "python", code: $("code").value, function_name: $("fn").value,
-             test_cases: JSON.parse($("tests").value), timeout_seconds: Number($("timeout").value) };
-  } catch (e) { out.textContent = "Test cases are not valid JSON: " + e.message; return; }
-  const res = await fetch("/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const data = await res.json();
-  out.textContent = "";
-  if (!res.ok) { out.textContent = "Rejected (" + res.status + "): " + JSON.stringify(data.detail); return; }
-  const h = document.createElement("p");
-  h.textContent = `status: ${data.status} | passed ${data.tests_passed}/${data.tests_passed + data.tests_failed} | reward ${data.reward} | ${data.execution_time_ms} ms` + (data.error ? ` | ${data.error}` : "");
-  out.append(h);
-  const t = document.createElement("table");
-  const head = t.createTHead().insertRow();
-  ["test", "result", "actual", "expected", "error"].forEach(x => { const th = document.createElement("th"); th.textContent = x; head.append(th); });
-  data.results.forEach(r => { const tr = t.insertRow();
-    cell(tr, r.test_id); cell(tr, r.passed ? "PASS" : "FAIL", r.passed ? "pass" : "fail");
-    cell(tr, JSON.stringify(r.actual)); cell(tr, JSON.stringify(r.expected)); cell(tr, r.error || ""); });
-  out.append(t);
-};
+    test_cases = JSON.parse(element("tests").value);
+  } catch (error) {
+    output.textContent = "Test cases valid JSON nahi hain: " + error.message;
+    return;
+  }
+
+  var body = {
+    language: "python",
+    code: element("code").value,
+    function_name: element("function_name").value,
+    test_cases: test_cases,
+    timeout_seconds: Number(element("timeout").value)
+  };
+
+  // Server ko /run par bhejo aur jawab ka wait karo.
+  var response = await fetch("/run", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  var data = await response.json();
+
+  if (!response.ok) {
+    // 422 jaise errors: server ne input hi reject kar diya (container chala hi nahi).
+    output.textContent = "Rejected (" + response.status + "): " + JSON.stringify(data.detail);
+    return;
+  }
+  show_results(data);
+}
+
+element("run_button").onclick = run_code;
 </script></body></html>
