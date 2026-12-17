@@ -12,18 +12,19 @@ web API so that **programs** (data pipelines, AI evaluations) can use it, plus a
 ## Table of contents
 1. [What it does and why it exists](#what-it-does-and-why-it-exists)
 2. [Key concepts](#key-concepts)
-3. [Prerequisites](#prerequisites)
-4. [Installation](#installation)
-5. [Using it](#using-it) (web page, curl, Python, writing test cases, reading results)
-6. [API reference](#api-reference)
-7. [Configuration and limits](#configuration-and-limits)
-8. [Demo and tests](#demo-and-tests)
-9. [How it works inside](#how-it-works-inside)
-10. [Sandbox flags and what each one stops](#sandbox-flags-and-what-each-one-stops)
-11. [Security model and limitations](#security-model-and-limitations)
-12. [Troubleshooting](#troubleshooting)
-13. [FAQ](#faq)
-14. [Project layout](#project-layout)
+3. [Architecture and workflows](#architecture-and-workflows)
+4. [Prerequisites](#prerequisites)
+5. [Installation](#installation)
+6. [Using it](#using-it) (web page, curl, Python, writing test cases, reading results)
+7. [API reference](#api-reference)
+8. [Configuration and limits](#configuration-and-limits)
+9. [Demo and tests](#demo-and-tests)
+10. [How it works inside](#how-it-works-inside)
+11. [Sandbox flags and what each one stops](#sandbox-flags-and-what-each-one-stops)
+12. [Security model and limitations](#security-model-and-limitations)
+13. [Troubleshooting](#troubleshooting)
+14. [FAQ](#faq)
+15. [Project layout](#project-layout)
 
 ---
 
@@ -58,6 +59,84 @@ number for a reinforcement-learning-style environment.
 | **Sandbox** | the Docker container the code runs in, with strict limits |
 | **Status** | how the run as a whole ended: `completed`, `syntax_error`, `runtime_error`, `timeout`, `output_limit` |
 | **Execution id** | a unique id of every run, used to fetch the stored result later |
+
+## Architecture and workflows
+
+These diagrams use Mermaid, which GitHub renders automatically. They show the system, one request from start to finish, and how a run gets its final status.
+
+### System architecture
+
+Who talks to whom. Everything that touches untrusted code happens inside the container.
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        B["Browser<br/>HTML page"]
+        C["curl / Python<br/>script"]
+        S["Streamline<br/>pipeline"]
+    end
+    subgraph Host["Host machine"]
+        API["FastAPI app<br/>main.py"]
+        V["Input validation<br/>models.py"]
+        Q["Slots: max 4<br/>containers at once"]
+        SB["Sandbox driver<br/>sandbox.py"]
+        DB[("SQLite<br/>every run saved")]
+    end
+    subgraph Box["Docker container (locked down)"]
+        R["runner.py<br/>runs user code + tests"]
+    end
+    B --> API
+    C --> API
+    S --> API
+    API --> V --> Q --> SB
+    SB -- "docker run + job on stdin" --> R
+    R -- "one RESULT line on stdout" --> SB
+    SB --> API
+    API --> DB
+```
+
+### Request workflow: what happens on POST /run
+
+One submission from request to stored result. The reward is computed on the host, never inside the container.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client
+    participant API as FastAPI (main.py)
+    participant SB as sandbox.py
+    participant Ctr as Container (runner.py)
+    participant DB as SQLite
+    Client->>API: POST /run (code, function_name, test_cases)
+    API->>API: Validate input, reject with 422 if invalid
+    API->>SB: run_in_sandbox (waits for a free slot)
+    SB->>Ctr: docker run with safety flags, job sent on stdin
+    SB->>SB: start Timer (timeout + 3 s grace)
+    Ctr->>Ctr: compile code, run each test with an alarm
+    Ctr-->>SB: RESULT line with random nonce and per-test results
+    SB-->>API: result dict
+    API->>API: count passed, reward = passed / total
+    API->>DB: save request and response
+    API-->>Client: JSON with status, reward, per-test results
+```
+
+### How a run ends: status decision
+
+The host decides the final status. The first matching branch wins.
+
+```mermaid
+flowchart TD
+    A["docker run started<br/>host reads at most 64 KB + 1 byte"] --> T{"Timer fired<br/>first?"}
+    T -- yes --> TO["container killed<br/>status: timeout"]
+    T -- no --> O{"Output larger<br/>than 64 KB?"}
+    O -- yes --> OL["docker client stopped,<br/>container killed<br/>status: output_limit"]
+    O -- no --> L{"RESULT line with<br/>our nonce found?"}
+    L -- no --> RE["status: runtime_error<br/>e.g. exit 137 = out of memory"]
+    L -- yes --> P{"Code inside the line"}
+    P -- "does not compile" --> SE["status: syntax_error"]
+    P -- "function missing<br/>or import failed" --> RE2["status: runtime_error"]
+    P -- "tests ran" --> OK["status: completed<br/>per-test PASS / FAIL"]
+```
 
 ## Prerequisites
 
