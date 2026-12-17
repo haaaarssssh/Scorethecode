@@ -26,7 +26,7 @@ pass/fail result for any submitted function.
 Requirements: Python 3.11+, Docker (running).
 
 ```bash
-git clone <this-repo-url> scorethecode && cd scorethecode
+git clone https://github.com/haaaarssssh/Scorethecode.git scorethecode && cd scorethecode
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 docker build -f sandbox/Dockerfile -t scorethecode-sandbox .
 .venv/bin/uvicorn app.main:app --port 8000
