@@ -1,4 +1,4 @@
-# CodeJudge: interview Q&A
+# Scorethecode: interview Q&A
 
 **1. Why Docker, and what does each flag buy you?**
 Running untrusted code needs OS-level isolation. `--network none` blocks outbound calls, `--memory` (+ equal `--memory-swap`) turns a memory bomb into an OOM kill, `--pids-limit` caps fork bombs, `--read-only` + tmpfs limits writes, `--cap-drop ALL` plus non-root removes privileges. I verified several by removing the flag and watching the attack succeed (network connect worked, 1 GB allocated, 200 forks instead of 63).

@@ -1,5 +1,5 @@
 # Sandbox image: bare Python 3.11 + the runner, running as an unprivileged user.
-# Build from the project root: docker build -f sandbox/Dockerfile -t codejudge-sandbox .
+# Build from the project root: docker build -f sandbox/Dockerfile -t scorethecode-sandbox .
 FROM python:3.11-slim
 # No .pyc writes: the container filesystem is read-only at run time.
 ENV PYTHONDONTWRITEBYTECODE=1

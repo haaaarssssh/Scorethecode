@@ -1,4 +1,4 @@
-"""Demo: 7 scenarios ko chalte hue CodeJudge API par bhejta hai aur ek table print karta hai.
+"""Demo: 7 scenarios ko chalte hue Scorethecode API par bhejta hai aur ek table print karta hai.
 Pehle server chalao: uvicorn app.main:app --port 8000, phir: python demo.py
 """
 import sys

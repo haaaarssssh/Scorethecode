@@ -1,4 +1,4 @@
-# CodeJudge
+# Scorethecode
 
 A small HTTP service that runs **untrusted Python code against test cases inside a locked-down Docker container** and returns a
 deterministic score. Think of it as a tiny LeetCode-style judge exposed as an API, so a pipeline or an AI evaluation can get a trustworthy
@@ -26,9 +26,9 @@ pass/fail result for any submitted function.
 Requirements: Python 3.11+, Docker (running).
 
 ```bash
-git clone <this-repo-url> codejudge && cd codejudge
+git clone <this-repo-url> scorethecode && cd scorethecode
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-docker build -f sandbox/Dockerfile -t codejudge-sandbox .
+docker build -f sandbox/Dockerfile -t scorethecode-sandbox .
 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
@@ -192,4 +192,4 @@ tests/               sandbox, hardening and API tests
 EXPLAIN.md           interview questions and answers about the design
 ```
 
-Used by the companion repo **OriginFlow-lite** to validate dataset solutions and grade model answers.
+Used by the companion repo **Streamline** to validate dataset solutions and grade model answers.

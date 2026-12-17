@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from . import db, sandbox
 from .models import RunRequest, RunResponse
 
-app = FastAPI(title="CodeJudge")
+app = FastAPI(title="Scorethecode")
 
 # Ek saath maximum 4 containers. Docker daemon shared hai, bahut saare requests ek saath
 # aaye to sab containers start karne se machine atak jaati hai.

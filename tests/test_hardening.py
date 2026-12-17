@@ -1,5 +1,5 @@
 """Attack tests: each one targets a specific sandbox defence (see DOCKER_FLAGS / runner).
-Requires Docker and the codejudge-sandbox image.
+Requires Docker and the scorethecode-sandbox image.
 """
 import subprocess
 import time

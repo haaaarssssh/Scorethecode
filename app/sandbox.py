@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-IMAGE = "codejudge-sandbox"
+IMAGE = "scorethecode-sandbox"
 MAX_OUTPUT_BYTES = 64 * 1024   # isse zyada output aaya to hum rok dete hain
 EXTRA_WAIT_SECONDS = 3         # container start hone ka time user ke budget mein nahi gina jaata
 KILL_WAIT_SECONDS = 10

@@ -1,5 +1,5 @@
 """Sandbox tests: every case runs a real container, so the isolation claims are actually exercised.
-Requires Docker and the codejudge-sandbox image.
+Requires Docker and the scorethecode-sandbox image.
 """
 from app.sandbox import run_in_sandbox
 

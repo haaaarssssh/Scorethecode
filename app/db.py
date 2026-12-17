@@ -5,7 +5,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-DB_PATH = os.environ.get("CODEJUDGE_DB", "codejudge.db")
+DB_PATH = os.environ.get("SCORETHECODE_DB", "scorethecode.db")
 
 
 def connect():
