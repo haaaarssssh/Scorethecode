@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CodeJudge</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin-top: 1rem; font-weight: 600; }
+  textarea, input { width: 100%; box-sizing: border-box; font: 13px monospace; padding: .4rem; }
+  button { margin-top: 1rem; padding: .5rem 1.2rem; font-size: 15px; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem; }
+  td, th { border: 1px solid #8884; padding: .3rem .5rem; text-align: left; font: 13px monospace; }
+  .pass { color: #1a7f37; } .fail { color: #cf222e; }
+</style></head><body>
+<h1>CodeJudge</h1>
+<label>Python code</label>
+<textarea id="code" rows="8">def add(a, b):
+    return a + b</textarea>
+<label>Function name</label><input id="fn" value="add">
+<label>Test cases (JSON)</label>
+<textarea id="tests" rows="4">[{"input": [1, 2], "expected": 3}, {"input": [2, 2], "expected": 5}]</textarea>
+<label>Timeout seconds</label><input id="timeout" type="number" value="5" min="1" max="10">
+<button id="go">Run</button>
+<div id="out"></div>
+<script>
+// Build the DOM with textContent only: results contain user-controlled strings (errors, outputs).
+const $ = id => document.getElementById(id);
+function cell(tr, text, cls) { const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; }
+$("go").onclick = async () => {
+  const out = $("out"); out.textContent = "Running...";
+  let body;
+  try {
+    body = { language: "python", code: $("code").value, function_name: $("fn").value,
+             test_cases: JSON.parse($("tests").value), timeout_seconds: Number($("timeout").value) };
+  } catch (e) { out.textContent = "Test cases are not valid JSON: " + e.message; return; }
+  const res = await fetch("/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  out.textContent = "";
+  if (!res.ok) { out.textContent = "Rejected (" + res.status + "): " + JSON.stringify(data.detail); return; }
+  const h = document.createElement("p");
+  h.textContent = `status: ${data.status} | passed ${data.tests_passed}/${data.tests_passed + data.tests_failed} | reward ${data.reward} | ${data.execution_time_ms} ms` + (data.error ? ` | ${data.error}` : "");
+  out.append(h);
+  const t = document.createElement("table");
+  const head = t.createTHead().insertRow();
+  ["test", "result", "actual", "expected", "error"].forEach(x => { const th = document.createElement("th"); th.textContent = x; head.append(th); });
+  data.results.forEach(r => { const tr = t.insertRow();
+    cell(tr, r.test_id); cell(tr, r.passed ? "PASS" : "FAIL", r.passed ? "pass" : "fail");
+    cell(tr, JSON.stringify(r.actual)); cell(tr, JSON.stringify(r.expected)); cell(tr, r.error || ""); });
+  out.append(t);
+};
+</script></body></html>
